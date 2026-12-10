@@ -49,8 +49,8 @@ jobs:
           static_usb="$(pkg-config --variable=libdir libusb-1.0)/libusb-1.0.a"
           test -f "$static_usb"
           make CC="clang -arch arm64" CCARCH="-arch arm64" \
-              LIBS="$static_usb -framework IOKit -framework CoreFoundation -framework Security -lobjc"
-          lipo -verify_arch arm64 pic32prog
+            LIBS="$static_usb -framework IOKit -framework CoreFoundation -framework Security -lobjc"
+          lipo pic32prog -verify_arch arm64
           # Sign after linking; no paid Apple signing identity is required here.
           codesign --force --sign - pic32prog
           ./pic32prog --help
