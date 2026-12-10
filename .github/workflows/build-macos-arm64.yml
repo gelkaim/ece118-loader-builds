@@ -26,6 +26,21 @@ jobs:
           git -C pic32prog checkout --detach FETCH_HEAD
           git -C pic32prog submodule update --init --recursive
 
+      - name: Fix duplicate Autoconf declaration in pinned HIDAPI
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('pic32prog/hidapi/configure.ac')
+          text = path.read_text()
+          marker = 'AC_CONFIG_MACRO_DIR([m4])'
+          if text.count(marker) != 2:
+              raise SystemExit('Expected exactly two macro-directory declarations; inspect pinned HIDAPI source')
+          second = text.index(marker, text.index(marker) + len(marker))
+          path.write_text(text[:second] + text[second + len(marker):])
+          print('Removed duplicate AC_CONFIG_MACRO_DIR declaration')
+          PY
+
       - name: Build with static libusb
         working-directory: pic32prog
         run: |
@@ -56,6 +71,8 @@ jobs:
           cp pic32prog/pic32prog pic32prog/COPYING.txt pic32prog/dependencies.txt dist/
           git -C pic32prog archive HEAD | tar -xf - -C dist/source/pic32prog
           git -C pic32prog/hidapi archive HEAD | tar -xf - -C dist/source/pic32prog/hidapi
+          cp pic32prog/hidapi/configure.ac dist/source/pic32prog/hidapi/configure.ac
+          git -C pic32prog/hidapi diff -- configure.ac > dist/hidapi-autoconf.patch
           tar -czf dist/source.tar.gz -C dist/source .
           rm -rf dist/source
           {
@@ -65,8 +82,9 @@ jobs:
             clang --version
             brew list --versions libusb autoconf automake libtool pkg-config
             echo "Deployment target: macOS 15.0; ARM64; static libusb"
+            echo "Local source change: hidapi-autoconf.patch (remove duplicate macro-directory declaration)"
           } > dist/BUILD-INFO.txt
-          (cd dist && shasum -a 256 pic32prog COPYING.txt dependencies.txt source.tar.gz BUILD-INFO.txt > SHA256SUMS)
+          (cd dist && shasum -a 256 pic32prog COPYING.txt dependencies.txt source.tar.gz BUILD-INFO.txt hidapi-autoconf.patch > SHA256SUMS)
           tar -czf pic32prog-macos-arm64.tar.gz -C dist .
 
       - uses: actions/upload-artifact@v4
