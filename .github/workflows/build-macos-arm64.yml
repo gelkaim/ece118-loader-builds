@@ -1,0 +1,77 @@
+name: Build pic32prog for Apple Silicon
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Confirm ARM runner and install build tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          brew install autoconf automake libtool pkg-config libusb
+
+      - name: Fetch pinned public source
+        run: |
+          set -euo pipefail
+          git init pic32prog
+          git -C pic32prog remote add origin https://github.com/sergev/pic32prog.git
+          git -C pic32prog fetch --depth 1 origin 4b4c8e5f7175f7c18bc82b8d744ee9aef7b6e746
+          git -C pic32prog checkout --detach FETCH_HEAD
+          git -C pic32prog submodule update --init --recursive
+
+      - name: Build with static libusb
+        working-directory: pic32prog
+        run: |
+          set -euo pipefail
+          export MACOSX_DEPLOYMENT_TARGET=15.0
+          static_usb="$(pkg-config --variable=libdir libusb-1.0)/libusb-1.0.a"
+          test -f "$static_usb"
+          make CC="clang -arch arm64" CCARCH="-arch arm64" \
+            LIBS="$static_usb -framework IOKit -framework CoreFoundation -lobjc"
+          lipo -verify_arch arm64 pic32prog
+          # Sign after linking; no paid Apple signing identity is required here.
+          codesign --force --sign - pic32prog
+          ./pic32prog --help
+          # Fail rather than distribute a binary dependent on this runner's Homebrew.
+          otool -L pic32prog | tee dependencies.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          lines = Path('dependencies.txt').read_text().splitlines()[1:]
+          bad = [line for line in lines if not line.strip().startswith(('/usr/lib/', '/System/Library/'))]
+          if bad:
+              raise SystemExit('Non-system runtime dependencies: ' + repr(bad))
+          PY
+
+      - name: Package binary and build provenance
+        run: |
+          set -euo pipefail
+          mkdir -p dist/source/pic32prog/hidapi
+          cp pic32prog/pic32prog pic32prog/COPYING.txt pic32prog/dependencies.txt dist/
+          git -C pic32prog archive HEAD | tar -xf - -C dist/source/pic32prog
+          git -C pic32prog/hidapi archive HEAD | tar -xf - -C dist/source/pic32prog/hidapi
+          tar -czf dist/source.tar.gz -C dist/source .
+          rm -rf dist/source
+          {
+            git -C pic32prog rev-parse HEAD
+            git -C pic32prog submodule status --recursive
+            sw_vers
+            clang --version
+            brew list --versions libusb autoconf automake libtool pkg-config
+            echo "Deployment target: macOS 15.0; ARM64; static libusb"
+          } > dist/BUILD-INFO.txt
+          (cd dist && shasum -a 256 pic32prog COPYING.txt dependencies.txt source.tar.gz BUILD-INFO.txt > SHA256SUMS)
+          tar -czf pic32prog-macos-arm64.tar.gz -C dist .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pic32prog-macos-arm64
+          path: pic32prog-macos-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 30
